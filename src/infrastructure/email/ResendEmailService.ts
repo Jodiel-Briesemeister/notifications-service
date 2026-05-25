@@ -25,7 +25,11 @@ export class ResendEmailService implements IEmailService {
 
       if (error) {
         const statusCode = (error as { statusCode?: number }).statusCode;
-        this.logger.error('Resend returned an error', { to: params.to, statusCode, message: error.message });
+        this.logger.error('Resend returned an error', {
+          to: params.to,
+          statusCode,
+          message: error.message,
+        });
 
         if (statusCode === 429 || (statusCode !== undefined && statusCode >= 500)) {
           throw new TemporaryEmailError(error.message);

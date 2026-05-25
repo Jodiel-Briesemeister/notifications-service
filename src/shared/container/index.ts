@@ -23,8 +23,14 @@ export function buildContainer() {
     [NotificationTemplate.UserReactivated, new UserReactivatedHandler(emailService)],
     [NotificationTemplate.TransactionDeposit, new TransactionDepositHandler(emailService)],
     [NotificationTemplate.TransactionWithdraw, new TransactionWithdrawHandler(emailService)],
-    [NotificationTemplate.TransactionTransferSent, new TransactionTransferSentHandler(emailService)],
-    [NotificationTemplate.TransactionTransferReceived, new TransactionTransferReceivedHandler(emailService)],
+    [
+      NotificationTemplate.TransactionTransferSent,
+      new TransactionTransferSentHandler(emailService),
+    ],
+    [
+      NotificationTemplate.TransactionTransferReceived,
+      new TransactionTransferReceivedHandler(emailService),
+    ],
   ]);
 
   const processNotificationUseCase = new ProcessNotificationUseCase(handlers, logger);

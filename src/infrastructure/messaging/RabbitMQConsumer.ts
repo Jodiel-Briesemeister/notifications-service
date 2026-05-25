@@ -109,70 +109,74 @@ export class RabbitMQConsumer {
   }
 
   private async consume(channel: Channel): Promise<void> {
-    const { consumerTag } = await channel.consume(QUEUE_NAME, async (msg: ConsumeMessage | null) => {
-      if (!msg) return;
+    const { consumerTag } = await channel.consume(
+      QUEUE_NAME,
+      async (msg: ConsumeMessage | null) => {
+        if (!msg) return;
 
-      this.pendingMessages++;
-
-      try {
-        let payload: Record<string, unknown>;
-
-        try {
-          payload = JSON.parse(msg.content.toString()) as Record<string, unknown>;
-        } catch {
-          this.logger.error('Failed to parse message as JSON, sending to DLQ', {
-            content: msg.content.toString().slice(0, 200),
-          });
-          channel.nack(msg, false, false);
-          return;
-        }
-
-        const templateId = payload.templateId ?? 'unknown';
+        this.pendingMessages++;
 
         try {
-          await this.processNotificationUseCase.execute(payload);
-          channel.ack(msg);
-          this.logger.info('Message acknowledged', { templateId });
-        } catch (err) {
-          if (err instanceof PermanentNotificationError) {
-            this.logger.error('Permanent error — sending to DLQ', {
-              templateId,
-              error: err.message,
+          let payload: Record<string, unknown>;
+
+          try {
+            payload = JSON.parse(msg.content.toString()) as Record<string, unknown>;
+          } catch {
+            this.logger.error('Failed to parse message as JSON, sending to DLQ', {
+              content: msg.content.toString().slice(0, 200),
             });
             channel.nack(msg, false, false);
-          } else {
-            const retryCount = (msg.properties.headers?.['x-retry-count'] as number | undefined) ?? 0;
-            const errorMessage = err instanceof Error ? err.message : String(err);
+            return;
+          }
 
-            if (retryCount < MAX_RETRIES) {
-              this.logger.warn('Retrying message', {
+          const templateId = payload.templateId ?? 'unknown';
+
+          try {
+            await this.processNotificationUseCase.execute(payload);
+            channel.ack(msg);
+            this.logger.info('Message acknowledged', { templateId });
+          } catch (err) {
+            if (err instanceof PermanentNotificationError) {
+              this.logger.error('Permanent error — sending to DLQ', {
                 templateId,
-                error: errorMessage,
-                attempt: retryCount + 1,
-                maxRetries: MAX_RETRIES,
-              });
-              channel.ack(msg);
-              channel.publish('', QUEUE_NAME, msg.content, {
-                persistent: true,
-                headers: { ...msg.properties.headers, 'x-retry-count': retryCount + 1 },
-              });
-            } else {
-              this.logger.error('Retry limit reached — sending to DLQ', {
-                templateId,
-                error: errorMessage,
-                attempts: retryCount + 1,
+                error: err.message,
               });
               channel.nack(msg, false, false);
+            } else {
+              const retryCount =
+                (msg.properties.headers?.['x-retry-count'] as number | undefined) ?? 0;
+              const errorMessage = err instanceof Error ? err.message : String(err);
+
+              if (retryCount < MAX_RETRIES) {
+                this.logger.warn('Retrying message', {
+                  templateId,
+                  error: errorMessage,
+                  attempt: retryCount + 1,
+                  maxRetries: MAX_RETRIES,
+                });
+                channel.ack(msg);
+                channel.publish('', QUEUE_NAME, msg.content, {
+                  persistent: true,
+                  headers: { ...msg.properties.headers, 'x-retry-count': retryCount + 1 },
+                });
+              } else {
+                this.logger.error('Retry limit reached — sending to DLQ', {
+                  templateId,
+                  error: errorMessage,
+                  attempts: retryCount + 1,
+                });
+                channel.nack(msg, false, false);
+              }
             }
           }
+        } finally {
+          this.pendingMessages--;
+          if (this.shuttingDown && this.pendingMessages === 0) {
+            this.resolveShutdown?.();
+          }
         }
-      } finally {
-        this.pendingMessages--;
-        if (this.shuttingDown && this.pendingMessages === 0) {
-          this.resolveShutdown?.();
-        }
-      }
-    });
+      },
+    );
 
     this.consumerTag = consumerTag;
   }
