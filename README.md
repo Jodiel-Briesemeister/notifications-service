@@ -2,7 +2,7 @@
 
 ![CI](https://github.com/Jodiel-Briesemeister/notifications-service/actions/workflows/ci.yml/badge.svg)
 
-A microservice responsible for consuming notification events from RabbitMQ and delivering transactional emails via Resend.
+A microservice responsible for consuming notification events from RabbitMQ and delivering transactional emails via Resend. Part of the [transactions-api](https://github.com/Jodiel-Briesemeister/transactions-api) ecosystem.
 
 ## Tech Stack
 
@@ -50,7 +50,7 @@ src/
 # Install dependencies
 npm install
 
-# Start infrastructure (RabbitMQ, Grafana stack)
+# Start RabbitMQ
 npm run docker:up
 
 # Copy and configure environment variables
@@ -60,8 +60,9 @@ cp .env.example .env
 npm run dev
 ```
 
-Grafana dashboards at `http://localhost:3001`.  
 RabbitMQ management at `http://localhost:15672`.
+
+> **Observability:** The Grafana stack (OTEL Collector, Tempo, Loki, Prometheus) is centralized in [transactions-api](https://github.com/Jodiel-Briesemeister/transactions-api). Run `npm run docker:up` there first to enable distributed tracing across both services. Grafana dashboards at `http://localhost:3001`.
 
 > **Email setup:** A free [Resend](https://resend.com) account is required to obtain the `RESEND_API_KEY`. In sandbox mode (no verified domain), emails can only be delivered to the address used to register the Resend account.
 
