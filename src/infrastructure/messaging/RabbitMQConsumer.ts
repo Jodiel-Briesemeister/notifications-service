@@ -4,14 +4,20 @@ import { PermanentNotificationError } from '@application/errors/NotificationErro
 import { ILogger } from '@domain/interfaces/ILogger';
 
 const QUEUE_NAME = 'notifications_email';
+const DLX_NAME = 'notifications_dlx';
+const DLQ_NAME = 'notifications_email_dead';
+const MAX_RETRIES = 3;
 const INITIAL_RECONNECT_DELAY_MS = 5_000;
 const MAX_RECONNECT_DELAY_MS = 60_000;
 
 export class RabbitMQConsumer {
   private connection: ChannelModel | null = null;
   private channel: Channel | null = null;
+  private consumerTag: string | null = null;
   private reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS;
   private shuttingDown = false;
+  private pendingMessages = 0;
+  private resolveShutdown: (() => void) | null = null;
 
   constructor(
     private readonly url: string,
@@ -25,10 +31,25 @@ export class RabbitMQConsumer {
 
   async stop(): Promise<void> {
     this.shuttingDown = true;
+
+    if (this.channel && this.consumerTag) {
+      await this.channel.cancel(this.consumerTag).catch(() => {});
+    }
+
+    if (this.pendingMessages > 0) {
+      this.logger.info('Waiting for in-flight messages to complete...', {
+        count: this.pendingMessages,
+      });
+      await new Promise<void>((resolve) => {
+        this.resolveShutdown = resolve;
+      });
+    }
+
     try {
       await this.channel?.close();
       await this.connection?.close();
     } catch {}
+
     this.logger.info('RabbitMQ consumer stopped');
   }
 
@@ -39,7 +60,16 @@ export class RabbitMQConsumer {
       const connection = await amqplib.connect(this.url);
       const channel = await connection.createChannel();
 
-      await channel.assertQueue(QUEUE_NAME, { durable: true });
+      await channel.assertExchange(DLX_NAME, 'direct', { durable: true });
+      await channel.assertQueue(DLQ_NAME, { durable: true });
+      await channel.bindQueue(DLQ_NAME, DLX_NAME, QUEUE_NAME);
+      await channel.assertQueue(QUEUE_NAME, {
+        durable: true,
+        arguments: {
+          'x-dead-letter-exchange': DLX_NAME,
+          'x-dead-letter-routing-key': QUEUE_NAME,
+        },
+      });
       await channel.prefetch(10);
 
       this.connection = connection;
@@ -79,43 +109,71 @@ export class RabbitMQConsumer {
   }
 
   private async consume(channel: Channel): Promise<void> {
-    await channel.consume(QUEUE_NAME, async (msg: ConsumeMessage | null) => {
+    const { consumerTag } = await channel.consume(QUEUE_NAME, async (msg: ConsumeMessage | null) => {
       if (!msg) return;
 
-      let payload: Record<string, unknown>;
+      this.pendingMessages++;
 
       try {
-        payload = JSON.parse(msg.content.toString()) as Record<string, unknown>;
-      } catch {
-        this.logger.error('Failed to parse message as JSON, discarding', {
-          content: msg.content.toString().slice(0, 200),
-        });
-        channel.nack(msg, false, false);
-        return;
-      }
+        let payload: Record<string, unknown>;
 
-      const templateId = payload.templateId ?? 'unknown';
-
-      try {
-        await this.processNotificationUseCase.execute(payload);
-        channel.ack(msg);
-        this.logger.info('Message acknowledged', { templateId });
-      } catch (err) {
-        if (err instanceof PermanentNotificationError) {
-          this.logger.error('Permanent error — discarding message', {
-            templateId,
-            error: err.message,
+        try {
+          payload = JSON.parse(msg.content.toString()) as Record<string, unknown>;
+        } catch {
+          this.logger.error('Failed to parse message as JSON, sending to DLQ', {
+            content: msg.content.toString().slice(0, 200),
           });
           channel.nack(msg, false, false);
-        } else {
-          const message = err instanceof Error ? err.message : String(err);
-          this.logger.error('Temporary error — requeuing message', {
-            templateId,
-            error: message,
-          });
-          channel.nack(msg, false, true);
+          return;
+        }
+
+        const templateId = payload.templateId ?? 'unknown';
+
+        try {
+          await this.processNotificationUseCase.execute(payload);
+          channel.ack(msg);
+          this.logger.info('Message acknowledged', { templateId });
+        } catch (err) {
+          if (err instanceof PermanentNotificationError) {
+            this.logger.error('Permanent error — sending to DLQ', {
+              templateId,
+              error: err.message,
+            });
+            channel.nack(msg, false, false);
+          } else {
+            const retryCount = (msg.properties.headers?.['x-retry-count'] as number | undefined) ?? 0;
+            const errorMessage = err instanceof Error ? err.message : String(err);
+
+            if (retryCount < MAX_RETRIES) {
+              this.logger.warn('Retrying message', {
+                templateId,
+                error: errorMessage,
+                attempt: retryCount + 1,
+                maxRetries: MAX_RETRIES,
+              });
+              channel.ack(msg);
+              channel.publish('', QUEUE_NAME, msg.content, {
+                persistent: true,
+                headers: { ...msg.properties.headers, 'x-retry-count': retryCount + 1 },
+              });
+            } else {
+              this.logger.error('Retry limit reached — sending to DLQ', {
+                templateId,
+                error: errorMessage,
+                attempts: retryCount + 1,
+              });
+              channel.nack(msg, false, false);
+            }
+          }
+        }
+      } finally {
+        this.pendingMessages--;
+        if (this.shuttingDown && this.pendingMessages === 0) {
+          this.resolveShutdown?.();
         }
       }
     });
+
+    this.consumerTag = consumerTag;
   }
 }
