@@ -1,10 +1,13 @@
+import './telemetry';
 import { buildContainer } from '@shared/container';
+import { shutdownTelemetry } from './telemetry';
 
 const { consumer, logger } = buildContainer();
 
 async function shutdown(signal: string) {
   logger.info(`Received ${signal}, shutting down gracefully...`);
   await consumer.stop();
+  await shutdownTelemetry();
   process.exit(0);
 }
 

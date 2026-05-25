@@ -1,7 +1,17 @@
 import amqplib, { Channel, ChannelModel, ConsumeMessage } from 'amqplib';
+import {
+  context,
+  propagation,
+  trace,
+  ROOT_CONTEXT,
+  SpanKind,
+  SpanStatusCode,
+} from '@opentelemetry/api';
 import { ProcessNotificationUseCase } from '@application/usecases/ProcessNotificationUseCase';
 import { PermanentNotificationError } from '@application/errors/NotificationErrors';
 import { ILogger } from '@domain/interfaces/ILogger';
+
+const tracer = trace.getTracer('notifications-service');
 
 const QUEUE_NAME = 'notifications_email';
 const DLX_NAME = 'notifications_dlx';
@@ -37,7 +47,7 @@ export class RabbitMQConsumer {
     }
 
     if (this.pendingMessages > 0) {
-      this.logger.info('Waiting for in-flight messages to complete...', {
+      this.logger.info('Waiting for pending messages to complete...', {
         count: this.pendingMessages,
       });
       await new Promise<void>((resolve) => {
@@ -116,60 +126,84 @@ export class RabbitMQConsumer {
 
         this.pendingMessages++;
 
+        const headers = (msg.properties.headers ?? {}) as Record<string, unknown>;
+        const parentContext = propagation.extract(ROOT_CONTEXT, headers);
+
+        const span = tracer.startSpan(
+          `${QUEUE_NAME} process`,
+          {
+            kind: SpanKind.CONSUMER,
+            attributes: {
+              'messaging.system': 'rabbitmq',
+              'messaging.destination.name': QUEUE_NAME,
+              'messaging.operation': 'process',
+            },
+          },
+          parentContext,
+        );
+
         try {
-          let payload: Record<string, unknown>;
+          await context.with(trace.setSpan(parentContext, span), async () => {
+            let payload: Record<string, unknown>;
 
-          try {
-            payload = JSON.parse(msg.content.toString()) as Record<string, unknown>;
-          } catch {
-            this.logger.error('Failed to parse message as JSON, sending to DLQ', {
-              content: msg.content.toString().slice(0, 200),
-            });
-            channel.nack(msg, false, false);
-            return;
-          }
-
-          const templateId = payload.templateId ?? 'unknown';
-
-          try {
-            await this.processNotificationUseCase.execute(payload);
-            channel.ack(msg);
-            this.logger.info('Message acknowledged', { templateId });
-          } catch (err) {
-            if (err instanceof PermanentNotificationError) {
-              this.logger.error('Permanent error — sending to DLQ', {
-                templateId,
-                error: err.message,
+            try {
+              payload = JSON.parse(msg.content.toString()) as Record<string, unknown>;
+            } catch {
+              this.logger.error('Failed to parse message as JSON, sending to DLQ', {
+                content: msg.content.toString().slice(0, 200),
               });
+              span.setStatus({ code: SpanStatusCode.ERROR, message: 'Invalid JSON' });
               channel.nack(msg, false, false);
-            } else {
-              const retryCount =
-                (msg.properties.headers?.['x-retry-count'] as number | undefined) ?? 0;
-              const errorMessage = err instanceof Error ? err.message : String(err);
+              return;
+            }
 
-              if (retryCount < MAX_RETRIES) {
-                this.logger.warn('Retrying message', {
+            const templateId = payload.templateId ?? 'unknown';
+            span.setAttribute('notification.template_id', String(templateId));
+
+            try {
+              await this.processNotificationUseCase.execute(payload);
+              span.setStatus({ code: SpanStatusCode.OK });
+              channel.ack(msg);
+              this.logger.info('Message acknowledged', { templateId });
+            } catch (err) {
+              const errorMessage = err instanceof Error ? err.message : String(err);
+              span.setStatus({ code: SpanStatusCode.ERROR, message: errorMessage });
+
+              if (err instanceof PermanentNotificationError) {
+                this.logger.error('Permanent error — sending to DLQ', {
                   templateId,
                   error: errorMessage,
-                  attempt: retryCount + 1,
-                  maxRetries: MAX_RETRIES,
-                });
-                channel.ack(msg);
-                channel.publish('', QUEUE_NAME, msg.content, {
-                  persistent: true,
-                  headers: { ...msg.properties.headers, 'x-retry-count': retryCount + 1 },
-                });
-              } else {
-                this.logger.error('Retry limit reached — sending to DLQ', {
-                  templateId,
-                  error: errorMessage,
-                  attempts: retryCount + 1,
                 });
                 channel.nack(msg, false, false);
+              } else {
+                const retryCount =
+                  (msg.properties.headers?.['x-retry-count'] as number | undefined) ?? 0;
+
+                if (retryCount < MAX_RETRIES) {
+                  this.logger.warn('Retrying message', {
+                    templateId,
+                    error: errorMessage,
+                    attempt: retryCount + 1,
+                    maxRetries: MAX_RETRIES,
+                  });
+                  channel.ack(msg);
+                  channel.publish('', QUEUE_NAME, msg.content, {
+                    persistent: true,
+                    headers: { ...msg.properties.headers, 'x-retry-count': retryCount + 1 },
+                  });
+                } else {
+                  this.logger.error('Retry limit reached — sending to DLQ', {
+                    templateId,
+                    error: errorMessage,
+                    attempts: retryCount + 1,
+                  });
+                  channel.nack(msg, false, false);
+                }
               }
             }
-          }
+          });
         } finally {
+          span.end();
           this.pendingMessages--;
           if (this.shuttingDown && this.pendingMessages === 0) {
             this.resolveShutdown?.();

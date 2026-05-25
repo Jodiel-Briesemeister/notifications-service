@@ -1,18 +1,20 @@
 import winston from 'winston';
-import { ILogger } from '../../domain/interfaces/ILogger';
+import { OpenTelemetryTransportV3 } from '@opentelemetry/winston-transport';
+import { ILogger } from '@domain/interfaces/ILogger';
+import { env } from '@shared/env';
 
 export class WinstonLogger implements ILogger {
   private readonly logger: winston.Logger;
 
   constructor() {
     this.logger = winston.createLogger({
-      level: process.env.LOG_LEVEL ?? 'info',
+      level: env.logLevel,
       format: winston.format.combine(
         winston.format.timestamp(),
         winston.format.errors({ stack: true }),
         winston.format.json(),
       ),
-      transports: [new winston.transports.Console()],
+      transports: [new winston.transports.Console(), new OpenTelemetryTransportV3()],
     });
   }
 
