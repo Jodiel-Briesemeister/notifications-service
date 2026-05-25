@@ -1,0 +1,91 @@
+@rabbitmqUrl = http://localhost:15672
+@exchange = amq.default
+@vhost = %2F
+@queue = notifications_email
+@userName = user name
+@userEmail = your@email.com
+@recipientName = recipient name
+
+### User Registered
+POST {{rabbitmqUrl}}/api/exchanges/{{vhost}}/{{exchange}}/publish HTTP/1.1
+Authorization: Basic guest guest
+Content-Type: application/json
+
+{
+  "properties": {},
+  "routing_key": "{{queue}}",
+  "payload_encoding": "string",
+  "payload": "{\"templateId\":\"user_registered\",\"userName\":\"{{userName}}\",\"userEmail\":\"{{userEmail}}\"}"
+}
+
+### User Deactivated
+POST {{rabbitmqUrl}}/api/exchanges/{{vhost}}/{{exchange}}/publish HTTP/1.1
+Authorization: Basic guest guest
+Content-Type: application/json
+
+{
+  "properties": {},
+  "routing_key": "{{queue}}",
+  "payload_encoding": "string",
+  "payload": "{\"templateId\":\"user_deactivated\",\"userName\":\"{{userName}}\",\"userEmail\":\"{{userEmail}}\"}"
+}
+
+### User Reactivated
+POST {{rabbitmqUrl}}/api/exchanges/{{vhost}}/{{exchange}}/publish HTTP/1.1
+Authorization: Basic guest guest
+Content-Type: application/json
+
+{
+  "properties": {},
+  "routing_key": "{{queue}}",
+  "payload_encoding": "string",
+  "payload": "{\"templateId\":\"user_reactivated\",\"userName\":\"{{userName}}\",\"userEmail\":\"{{userEmail}}\"}"
+}
+
+### Transaction Deposit
+POST {{rabbitmqUrl}}/api/exchanges/{{vhost}}/{{exchange}}/publish HTTP/1.1
+Authorization: Basic guest guest
+Content-Type: application/json
+
+{
+  "properties": {},
+  "routing_key": "{{queue}}",
+  "payload_encoding": "string",
+  "payload": "{\"templateId\":\"transaction_deposit\",\"userName\":\"{{userName}}\",\"userEmail\":\"{{userEmail}}\",\"amount\":500}"
+}
+
+### Transaction Withdraw
+POST {{rabbitmqUrl}}/api/exchanges/{{vhost}}/{{exchange}}/publish HTTP/1.1
+Authorization: Basic guest guest
+Content-Type: application/json
+
+{
+  "properties": {},
+  "routing_key": "{{queue}}",
+  "payload_encoding": "string",
+  "payload": "{\"templateId\":\"transaction_withdraw\",\"userName\":\"{{userName}}\",\"userEmail\":\"{{userEmail}}\",\"amount\":200}"
+}
+
+### Transaction Transfer Sent
+POST {{rabbitmqUrl}}/api/exchanges/{{vhost}}/{{exchange}}/publish HTTP/1.1
+Authorization: Basic guest guest
+Content-Type: application/json
+
+{
+  "properties": {},
+  "routing_key": "{{queue}}",
+  "payload_encoding": "string",
+  "payload": "{\"templateId\":\"transaction_transfer_sent\",\"userName\":\"{{userName}}\",\"userEmail\":\"{{userEmail}}\",\"recipientName\":\"{{recipientName}}\",\"amount\":150}"
+}
+
+### Transaction Transfer Received
+POST {{rabbitmqUrl}}/api/exchanges/{{vhost}}/{{exchange}}/publish HTTP/1.1
+Authorization: Basic guest guest
+Content-Type: application/json
+
+{
+  "properties": {},
+  "routing_key": "{{queue}}",
+  "payload_encoding": "string",
+  "payload": "{\"templateId\":\"transaction_transfer_received\",\"userName\":\"{{recipientName}}\",\"userEmail\":\"{{userEmail}}\",\"senderName\":\"{{userName}}\",\"amount\":150}"
+}
